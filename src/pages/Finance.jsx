@@ -74,16 +74,21 @@ export default function Finance() {
   const [feeModalRest, setFeeModalRest] = useState(null);
   const [feeModalValue, setFeeModalValue] = useState('');
   const [savingFeeOverride, setSavingFeeOverride] = useState(false);
+  const [partnerBalances, setPartnerBalances] = useState({ riders: [], restaurants: [], all: [] });
+  const [weeklySettlePartner, setWeeklySettlePartner] = useState(null);
+  const [weeklySettleForm, setWeeklySettleForm] = useState({ amount: '', periodLabel: '', note: '' });
+  const [submittingWeeklySettle, setSubmittingWeeklySettle] = useState(false);
 
   const fetchFinanceData = useCallback(async () => {
     if (!['FINANCE_ADMIN', 'SUPER_ADMIN'].includes(user?.role_type)) return;
     try {
       setIsSyncing(true);
-      const [settingsRes, couponsRes, ledgerRes, payoutsRes] = await Promise.all([
+      const [settingsRes, couponsRes, ledgerRes, payoutsRes, balancesRes] = await Promise.all([
         api.get('/admin/finance/settings'),
         api.get('/admin/coupons'),
         api.get('/admin/finance/ledger'),
-        api.get('/admin/finance/payouts').catch(() => ({ data: [] }))
+        api.get('/admin/finance/payouts').catch(() => ({ data: [] })),
+        api.get('/admin/finance/partner-balances').catch(() => ({ data: { riders: [], restaurants: [], all: [] } }))
       ]);
 
       const nextSettings = settingsRes.data || {};
@@ -98,6 +103,7 @@ export default function Finance() {
       setCoupons(nextCoupons);
       setLedger(nextLedger);
       setPayouts(nextPayouts);
+      setPartnerBalances(balancesRes.data || { riders: [], restaurants: [], all: [] });
 
       localStorage.setItem(
         'adminFinanceCache',
@@ -222,6 +228,50 @@ export default function Finance() {
       fetchFinanceData();
     } catch {
       alert('Failed to delete coupon.');
+    }
+  };
+
+  const getDefaultWeeklyPeriodLabel = () => {
+    const end = new Date();
+    const start = new Date();
+    start.setDate(end.getDate() - 6);
+    const fmt = (d) => d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
+    return `Weekly Settlement (${fmt(start)} - ${fmt(end)})`;
+  };
+
+  const openWeeklySettleModal = (partner) => {
+    const avail = Number(partner?.available_balance || 0);
+    setWeeklySettlePartner(partner);
+    setWeeklySettleForm({
+      amount: avail > 0 ? avail.toFixed(2) : '',
+      periodLabel: getDefaultWeeklyPeriodLabel(),
+      note: ''
+    });
+  };
+
+  const handleDirectWeeklySettle = async (e) => {
+    e.preventDefault();
+    if (!weeklySettlePartner) return;
+    const numericAmt = Number(weeklySettleForm.amount);
+    if (!Number.isFinite(numericAmt) || numericAmt <= 0) {
+      alert('Please enter a valid settlement amount greater than zero.');
+      return;
+    }
+    try {
+      setSubmittingWeeklySettle(true);
+      await api.post('/admin/finance/payouts/settle-direct', {
+        userId: weeklySettlePartner.user_id,
+        roleType: weeklySettlePartner.role_type,
+        amount: numericAmt,
+        periodLabel: weeklySettleForm.periodLabel.trim() || 'Weekly Settlement',
+        transaction_note: weeklySettleForm.note.trim()
+      });
+      setWeeklySettlePartner(null);
+      await fetchFinanceData();
+    } catch (err) {
+      alert(err?.response?.data?.error || 'Failed to settle weekly payout.');
+    } finally {
+      setSubmittingWeeklySettle(false);
     }
   };
 
@@ -954,8 +1004,20 @@ export default function Finance() {
                           {p.status === 'PAID' ? 'SETTLED (PAID)' : p.status}
                         </span>
                       </td>
-                      <td className="p-4 text-xs text-gray-600 max-w-xs truncate">
-                        {p.transaction_note || 'Awaiting bank settlement'}
+                      <td className="p-4 text-xs text-gray-600 max-w-xs">
+                        <div className="flex items-center gap-1.5 flex-wrap mb-1">
+                          {p.settlement_type === 'ADMIN_WEEKLY' && (
+                            <span className="px-2 py-0.5 rounded bg-sky-100 text-sky-700 font-bold text-[10px]">
+                              WEEKLY SETTLEMENT
+                            </span>
+                          )}
+                          {p.balance_after != null && p.balance_after !== '' && (
+                            <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 font-bold text-[10px]">
+                              Bal after: ₹{fmtMoney(p.balance_after)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="truncate">{p.transaction_note || 'Awaiting bank settlement'}</div>
                       </td>
                       <td className="p-4 text-right space-x-2">
                         {p.status === 'PENDING' ? (
@@ -991,6 +1053,212 @@ export default function Finance() {
                 </tbody>
               </table>
             </div>
+          </div>
+
+          {/* DIRECT ADMIN WEEKLY PAYOUT SETTLEMENT */}
+          <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden mt-6">
+            <div className="p-5 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 bg-gray-50/70">
+              <div>
+                <h3 className="font-bold text-gray-900 flex items-center gap-2 text-base">
+                  <Wallet className="w-4 h-4 text-brand" />
+                  Direct Weekly Payout Settlement ({payoutRoleSwitch === 'RESTAURANT' ? 'Restaurants' : 'Riders'})
+                </h3>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Settle weekly balances directly without waiting for a partner withdrawal request. History and remaining balance sync instantly to their app.
+                </p>
+              </div>
+              <button
+                onClick={fetchFinanceData}
+                className="inline-flex items-center px-3 py-1.5 text-xs font-semibold text-gray-700 bg-white border border-gray-200 rounded-lg hover:bg-gray-50 cursor-pointer self-start"
+              >
+                <RefreshCw className="w-3.5 h-3.5 mr-1.5" /> Refresh Balances
+              </button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-gray-50 text-xs uppercase text-gray-500 border-b border-gray-200">
+                    <th className="p-4 font-semibold">Partner</th>
+                    <th className="p-4 font-semibold">Completed</th>
+                    <th className="p-4 font-semibold">Lifetime Earned</th>
+                    <th className="p-4 font-semibold">Total Settled</th>
+                    <th className="p-4 font-semibold">Available Balance</th>
+                    <th className="p-4 font-semibold text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100 text-sm">
+                  {(payoutRoleSwitch === 'RESTAURANT'
+                    ? partnerBalances.restaurants || []
+                    : partnerBalances.riders || []
+                  )
+                    .filter((b) => {
+                      const q = searchQuery.trim().toLowerCase();
+                      if (!q) return true;
+                      return (
+                        String(b.partner_name || '').toLowerCase().includes(q) ||
+                        String(b.phone_number || '').toLowerCase().includes(q)
+                      );
+                    })
+                    .map((b) => {
+                      const avail = Number(b.available_balance || 0);
+                      const pendingReq = Number(b.total_pending || 0);
+                      return (
+                        <tr key={`${b.role_type}-${b.user_id}`} className="hover:bg-gray-50/70">
+                          <td className="p-4">
+                            <div className="font-semibold text-gray-900">{b.partner_name}</div>
+                            <div className="text-xs text-gray-500">
+                              {b.phone_number || 'No phone'}
+                              {b.last_settled_at
+                                ? ` • Last settled ${new Date(b.last_settled_at).toLocaleDateString('en-IN')}`
+                                : ''}
+                            </div>
+                          </td>
+                          <td className="p-4 font-semibold text-gray-700">{b.completed_count || 0}</td>
+                          <td className="p-4 font-semibold text-gray-800">₹{fmtMoney(b.lifetime_earnings)}</td>
+                          <td className="p-4 font-semibold text-blue-700">₹{fmtMoney(b.total_paid)}</td>
+                          <td className="p-4">
+                            <div className={`font-black text-base ${avail > 0 ? 'text-emerald-700' : 'text-gray-400'}`}>
+                              ₹{fmtMoney(avail)}
+                            </div>
+                            {pendingReq > 0 && (
+                              <div className="text-[11px] text-amber-700 font-semibold">
+                                ₹{fmtMoney(pendingReq)} in pending request
+                              </div>
+                            )}
+                          </td>
+                          <td className="p-4 text-right">
+                            <button
+                              disabled={avail <= 0}
+                              onClick={() => openWeeklySettleModal(b)}
+                              className={`inline-flex items-center px-3.5 py-2 rounded-lg text-xs font-bold transition ${
+                                avail > 0
+                                  ? 'bg-brand text-white hover:opacity-95 cursor-pointer'
+                                  : 'bg-gray-100 text-gray-400 cursor-not-allowed'
+                              }`}
+                            >
+                              <CheckCircle className="w-3.5 h-3.5 mr-1.5" />
+                              Settle Weekly Payout
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  {(payoutRoleSwitch === 'RESTAURANT'
+                    ? partnerBalances.restaurants || []
+                    : partnerBalances.riders || []
+                  ).length === 0 && (
+                    <tr>
+                      <td colSpan="6" className="p-8 text-center text-gray-400">
+                        No {payoutRoleSwitch.toLowerCase()} balances available yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {weeklySettlePartner && (
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl">
+            <div className="flex justify-between items-center mb-4">
+              <div>
+                <h3 className="font-bold text-lg text-gray-900">Settle Weekly Payout</h3>
+                <p className="text-xs text-gray-500">
+                  {weeklySettlePartner.partner_name} ({weeklySettlePartner.role_type})
+                </p>
+              </div>
+              <button
+                onClick={() => setWeeklySettlePartner(null)}
+                className="text-gray-400 hover:text-gray-700 cursor-pointer"
+              >
+                <XCircle className="w-6 h-6" />
+              </button>
+            </div>
+
+            <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 mb-4 flex justify-between items-center text-sm">
+              <span className="text-emerald-800 font-semibold">Available Payable Balance</span>
+              <span className="text-emerald-900 font-black text-lg">
+                ₹{fmtMoney(weeklySettlePartner.available_balance)}
+              </span>
+            </div>
+
+            <form onSubmit={handleDirectWeeklySettle} className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">
+                  Settlement Amount (₹)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  max={Number(weeklySettlePartner.available_balance || 0)}
+                  required
+                  value={weeklySettleForm.amount}
+                  onChange={(e) => setWeeklySettleForm({ ...weeklySettleForm, amount: e.target.value })}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm font-bold"
+                />
+                <div className="text-[11px] text-gray-500 mt-1">
+                  Remaining balance after payout:{' '}
+                  <strong className="text-emerald-700">
+                    ₹
+                    {fmtMoney(
+                      Math.max(
+                        0,
+                        Number(weeklySettlePartner.active_payable_debt || 0) -
+                          (Number(weeklySettleForm.amount) || 0)
+                      )
+                    )}
+                  </strong>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">
+                  Settlement Period Label
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={weeklySettleForm.periodLabel}
+                  onChange={(e) => setWeeklySettleForm({ ...weeklySettleForm, periodLabel: e.target.value })}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                  placeholder="Weekly Settlement (25 Nov - 01 Dec)"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">
+                  UTR / Bank Transfer Reference (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={weeklySettleForm.note}
+                  onChange={(e) => setWeeklySettleForm({ ...weeklySettleForm, note: e.target.value })}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                  placeholder="e.g. IMPS UTR 433519284710"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-gray-100">
+                <button
+                  type="button"
+                  onClick={() => setWeeklySettlePartner(null)}
+                  className="px-4 py-2 text-xs font-semibold text-gray-600 hover:text-gray-800 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingWeeklySettle}
+                  className="px-4 py-2 bg-brand text-white rounded-lg text-xs font-bold hover:opacity-95 disabled:opacity-50 cursor-pointer"
+                >
+                  {submittingWeeklySettle ? 'Settling...' : 'Confirm Weekly Payout'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
