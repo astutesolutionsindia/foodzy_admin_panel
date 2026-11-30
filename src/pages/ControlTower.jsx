@@ -4,6 +4,7 @@ import {
   ArrowRightLeft, Banknote, CheckCircle2, Battery, Clock, XCircle
 } from 'lucide-react';
 import api from '../config/api';
+import FleetLiveMap from '../components/FleetLiveMap';
 import React from 'react';
 import * as socketModule from '../config/socket';
 
@@ -14,6 +15,8 @@ function ControlTowerInner() {
   const [activeOrders, setActiveOrders] = useState([]);
   const [exceptions, setExceptions] = useState([]);
   const [recentCodLedger, setRecentCodLedger] = useState([]);
+  const [servicePolygons, setServicePolygons] = useState([]);
+  const [openIssues, setOpenIssues] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
 
   // One-Click Reassign Modal
@@ -42,13 +45,20 @@ function ControlTowerInner() {
   const fetchTower = useCallback(async (selectedZone = zoneId) => {
     try {
       setIsLoading(true);
-      const res = await api.get(`/admin/fleet/tower?zoneId=${selectedZone}`);
+      const [res, geoRes, issuesRes] = await Promise.all([
+        api.get(`/admin/fleet/tower?zoneId=${selectedZone}`),
+        api.get('/admin/geofence').catch(() => ({ data: { service_polygon: [] } })),
+        api.get('/support/issues').catch(() => ({ data: [] }))
+      ]);
       const d = res.data || {};
       setZones(Array.isArray(d.zones) ? d.zones : []);
       setRiders(Array.isArray(d.riders) ? d.riders : []);
       setActiveOrders(Array.isArray(d.activeOrders) ? d.activeOrders : []);
       setExceptions(Array.isArray(d.exceptions) ? d.exceptions : []);
       setRecentCodLedger(Array.isArray(d.recentCodLedger) ? d.recentCodLedger : []);
+      setServicePolygons(geoRes.data?.service_polygon || []);
+      const allIssues = Array.isArray(issuesRes.data) ? issuesRes.data : [];
+      setOpenIssues(allIssues.filter((i) => String(i.status || 'OPEN').toUpperCase() !== 'RESOLVED'));
     } catch (err) {
       console.error('Failed to load Control Tower:', err);
     } finally {
@@ -100,13 +110,20 @@ function ControlTowerInner() {
 
     const handleFleetEvent = () => fetchTower(zoneId);
 
+    const handleLiveGps = (p) => {
+      const rId = p?.riderId ?? p?.rider_id;
+      if (!rId) return;
+      handleDelta({ rider_id: rId, lat: p.lat ?? p.latitude, lng: p.lng ?? p.longitude, last_ping_at: new Date().toISOString() });
+    };
     socket.on('riderTelemetryDelta', handleDelta);
+    socket.on('adminRiderLocationUpdate', handleLiveGps);
     socket.on('fleetExceptionsUpdated', handleExceptions);
     socket.on('fleetEvent', handleFleetEvent);
     socket.on('orderStatusChanged', handleFleetEvent);
 
     return () => {
       socket.off('riderTelemetryDelta', handleDelta);
+      socket.off('adminRiderLocationUpdate', handleLiveGps);
       socket.off('fleetExceptionsUpdated', handleExceptions);
       socket.off('fleetEvent', handleFleetEvent);
       socket.off('orderStatusChanged', handleFleetEvent);
@@ -190,6 +207,19 @@ function ControlTowerInner() {
     return <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-gray-100 text-gray-500">{liveStatus}</span>;
   };
 
+  const handleResolveLiveIssue = async (issueId, note) => {
+    try {
+      await api.put(`/support/issues/${issueId}`, {
+        status: 'RESOLVED',
+        resolution_note: note
+      });
+      setOpenIssues((prev) => prev.filter((i) => Number(i.id) !== Number(issueId)));
+    } catch (err) {
+      alert(err?.response?.data?.error || 'Failed to resolve support ticket');
+    }
+  };
+
+  const activeZoneObj = zones.find((z) => Number(z.zone_id) === Number(zoneId)) || zones[0] || null;
   const totalCodHeld = riders.reduce((sum, r) => sum + Number(r.current_cod_balance || 0), 0);
 
   return (
@@ -265,6 +295,19 @@ function ControlTowerInner() {
           <p className="text-2xl font-black text-amber-600 mt-1">₹{totalCodHeld.toFixed(2)}</p>
         </div>
       </div>
+
+      {/* LIVE FLEET MAP (Polygon Coverage, Scarcity Hot-Zones & Issue Overlay) */}
+      <FleetLiveMap
+        zoneId={zoneId}
+        activeZone={activeZoneObj}
+        servicePolygons={servicePolygons}
+        riders={riders}
+        activeOrders={activeOrders}
+        exceptions={exceptions}
+        openIssues={openIssues}
+        onReassignOrder={openReassignModal}
+        onResolveIssue={handleResolveLiveIssue}
+      />
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* B. THE EXCEPTION QUEUE (30s SLA Watcher) */}
