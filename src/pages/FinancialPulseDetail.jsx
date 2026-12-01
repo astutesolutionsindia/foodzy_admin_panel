@@ -54,12 +54,15 @@ export default function FinancialPulseDetail({ metric = 'gmv' }) {
   const [partnerBalances, setPartnerBalances] = useState({ riders: [], restaurants: [], all: [] });
   const [roleFilter, setRoleFilter] = useState('ALL');
   const [onboardingData, setOnboardingData] = useState({
+    month: 'ALL',
+    availableMonths: [],
     defaultKitFee: 500,
     totalCollected: 0,
     paidCount: 0,
     unpaidCount: 0,
     riders: []
   });
+  const [onboardingMonth, setOnboardingMonth] = useState('ALL');
   const [feeStatusFilter, setFeeStatusFilter] = useState('ALL');
   const [settleTarget, setSettleTarget] = useState(null);
   const [settleForm, setSettleForm] = useState({ amount: '', periodLabel: '', note: '' });
@@ -73,9 +76,11 @@ export default function FinancialPulseDetail({ metric = 'gmv' }) {
         const res = await api.get('/admin/finance/partner-balances');
         setPartnerBalances(res.data || { riders: [], restaurants: [], all: [] });
       } else if (metric === 'onboarding-fees') {
-        const res = await api.get('/admin/finance/onboarding-fees');
+        const res = await api.get('/admin/finance/onboarding-fees', {
+          params: { month: onboardingMonth || 'ALL' }
+        });
         setOnboardingData(
-          res.data || { defaultKitFee: 500, totalCollected: 0, paidCount: 0, unpaidCount: 0, riders: [] }
+          res.data || { month: 'ALL', availableMonths: [], defaultKitFee: 500, totalCollected: 0, paidCount: 0, unpaidCount: 0, riders: [] }
         );
       } else {
         const params = selectedMonth ? { month: selectedMonth } : {};
@@ -90,7 +95,7 @@ export default function FinancialPulseDetail({ metric = 'gmv' }) {
     } finally {
       setLoading(false);
     }
-  }, [isAllowed, metric, selectedMonth]);
+  }, [isAllowed, metric, selectedMonth, onboardingMonth]);
 
   useEffect(() => {
     loadData();
@@ -340,15 +345,19 @@ export default function FinancialPulseDetail({ metric = 'gmv' }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {metric !== 'pending-payouts' && metric !== 'onboarding-fees' && (
+          {metric !== 'pending-payouts' && (
             <div className="flex items-center gap-1.5 bg-white border border-gray-200 rounded-xl px-3 py-2">
               <Calendar className="w-4 h-4 text-gray-400" />
               <select
-                value={selectedMonth || pulseData?.month || ''}
-                onChange={(e) => setSelectedMonth(e.target.value)}
+                value={metric === 'onboarding-fees' ? onboardingMonth : (selectedMonth || pulseData?.month || '')}
+                onChange={(e) =>
+                  metric === 'onboarding-fees'
+                    ? setOnboardingMonth(e.target.value)
+                    : setSelectedMonth(e.target.value)
+                }
                 className="text-xs font-bold text-gray-800 bg-transparent outline-none cursor-pointer"
               >
-                {(pulseData?.availableMonths || []).map((ym) => (
+                {((metric === 'onboarding-fees' ? onboardingData?.availableMonths : pulseData?.availableMonths) || []).map((ym) => (
                   <option key={ym} value={ym}>
                     {formatMonthLabel(ym)}
                   </option>
