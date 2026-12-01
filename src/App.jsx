@@ -20,6 +20,7 @@ import NotificationsPush from './pages/NotificationsPush';
 import SupportDesk from './pages/SupportDesk';
 import ControlTower from './pages/ControlTower';
 import PartnerLedgerDetail from './pages/PartnerLedgerDetail';
+import FinancialPulseDetail from './pages/FinancialPulseDetail';
 
 const ProtectedRoute = ({ children }) => {
   const { user, loading } = useContext(AuthContext);
@@ -52,6 +53,10 @@ function AppRoutes() {
       <Route path="/directory" element={<ProtectedRoute><Directory /></ProtectedRoute>} />
       <Route path="/promotions" element={<ProtectedRoute><Promotions /></ProtectedRoute>} />
       <Route path="/cms" element={<ProtectedRoute><CMS /></ProtectedRoute>} />
+      <Route path="/finance/gmv" element={<ProtectedRoute><FinancialPulseDetail metric="gmv" /></ProtectedRoute>} />
+      <Route path="/finance/pending-payouts" element={<ProtectedRoute><FinancialPulseDetail metric="pending-payouts" /></ProtectedRoute>} />
+      <Route path="/finance/platform-fees" element={<ProtectedRoute><FinancialPulseDetail metric="platform-fees" /></ProtectedRoute>} />
+      <Route path="/finance/gst-collected" element={<ProtectedRoute><FinancialPulseDetail metric="gst-collected" /></ProtectedRoute>} />
       <Route path="/finance" element={<ProtectedRoute><Finance /></ProtectedRoute>} />
       <Route path="/finance-archive" element={<ProtectedRoute><FinancialArchive /></ProtectedRoute>} />
       <Route path="/packaging" element={<ProtectedRoute><PackagingStore /></ProtectedRoute>} />

@@ -225,7 +225,7 @@ export default function CommandCenter() {
               subtitle={`Gross Business (${currentMonthName})`}
               icon={DollarSign}
               colorClass="bg-green-50 text-green-600"
-              onClick={() => navigate('/finance')}
+              onClick={() => navigate('/finance/gmv')}
             />
             <MetricCard
               title="Pending Payout"
@@ -233,7 +233,7 @@ export default function CommandCenter() {
               subtitle={`Rest: ₹${fmtMoney(fin.pendingRestaurantPayout)} • Rider: ₹${fmtMoney(fin.pendingRiderPayout)}`}
               icon={Wallet}
               colorClass="bg-emerald-50 text-emerald-600"
-              onClick={() => navigate('/finance')}
+              onClick={() => navigate('/finance/pending-payouts')}
             />
             <MetricCard
               title="Platform Fee"
@@ -241,7 +241,7 @@ export default function CommandCenter() {
               subtitle={`Food: ₹${fmtMoney(fin.totalFoodPlatformFee)} • Rest: ₹${fmtMoney(fin.monthRestPlatformFee)} • Rider: ₹${fmtMoney(fin.totalDeliveryPlatformFee)}`}
               icon={Layers}
               colorClass="bg-indigo-50 text-indigo-600"
-              onClick={() => navigate('/finance')}
+              onClick={() => navigate('/finance/platform-fees')}
             />
             <MetricCard
               title="GST Collected"
@@ -249,7 +249,7 @@ export default function CommandCenter() {
               subtitle={`Food: ₹${fmtMoney(fin.monthFoodGst)} • Deliv: ₹${fmtMoney(fin.monthDeliveryGst)} • Fee GST: ₹${fmtMoney(fin.monthPlatformFeeGst)}`}
               icon={DollarSign}
               colorClass="bg-purple-50 text-purple-600"
-              onClick={() => navigate('/finance')}
+              onClick={() => navigate('/finance/gst-collected')}
             />
           </div>
         </>
