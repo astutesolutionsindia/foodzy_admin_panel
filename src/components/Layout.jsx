@@ -3,7 +3,7 @@ import { NavLink, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard, FileCheck, Map, Users, Trophy, Star, Sparkles, UtensilsCrossed,
   Image as ImageIcon, BadgeDollarSign, Archive, ShieldAlert, LogOut, Package,
-  BellRing, LifeBuoy, Radio, ChevronDown, ChevronRight
+  BellRing, LifeBuoy, Radio, ChevronDown, ChevronRight, MapPin
 } from 'lucide-react';
 import { AuthContext } from '../context/AuthContext';
 import { initSocket } from '../config/socket';
@@ -14,14 +14,19 @@ export default function Layout({ children }) {
   const location = useLocation();
   const [pendingPriceCount, setPendingPriceCount] = useState(0);
   const [openIssuesCount, setOpenIssuesCount] = useState(0);
+  const [namedZones, setNamedZones] = useState([]);
+  const [selectedZoneScope, setSelectedZoneScope] = useState(() => localStorage.getItem('adminSelectedZone') || 'ALL');
 
   const fetchBadges = useCallback(async () => {
     if (!user) return;
     try {
-      const [res, issuesRes] = await Promise.all([
+      const [res, issuesRes, geoRes] = await Promise.all([
         api.get('/admin/menu/pending-prices').catch(() => ({ data: [] })),
-        api.get('/support/issues').catch(() => ({ data: [] }))
+        api.get('/support/issues').catch(() => ({ data: [] })),
+        api.get('/admin/geofence').catch(() => ({ data: { service_zones: [] } }))
       ]);
+      const zonesList = Array.isArray(geoRes.data?.service_zones) ? geoRes.data.service_zones : [];
+      setNamedZones(zonesList);
       const issuesList = Array.isArray(issuesRes.data) ? issuesRes.data : [];
       setOpenIssuesCount(issuesList.filter((i) => String(i.status || 'OPEN').toUpperCase() !== 'RESOLVED').length);
       const list = Array.isArray(res.data) ? res.data : (res.data?.items || []);
@@ -163,6 +168,40 @@ export default function Layout({ children }) {
               {user?.role_type?.replaceAll('_', ' ') || 'SUPER ADMIN'}
             </p>
           </div>
+        </div>
+
+        {/* Zone Scope Selector (Super Admin Switcher / Locked Staff Zone) */}
+        <div className="px-3 pt-3">
+          {user?.role_type === 'SUPER_ADMIN' ? (
+            <div className="bg-white/5 border border-white/10 rounded-xl px-2.5 py-2">
+              <label className="text-[9.5px] font-bold uppercase tracking-wider text-gray-400 flex items-center gap-1 mb-1">
+                <MapPin className="w-3 h-3 text-emerald-400" /> Active Zone View
+              </label>
+              <select
+                value={selectedZoneScope}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSelectedZoneScope(val);
+                  if (val === 'ALL') localStorage.removeItem('adminSelectedZone');
+                  else localStorage.setItem('adminSelectedZone', val);
+                  window.location.reload();
+                }}
+                className="w-full bg-dark text-white text-xs font-bold rounded-lg px-2 py-1.5 border border-white/15 outline-none cursor-pointer"
+              >
+                <option value="ALL">All Service Zones (Global)</option>
+                {namedZones.map((z) => (
+                  <option key={z.id} value={z.name}>
+                    {z.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : Array.isArray(user?.assigned_zones) && user.assigned_zones.length > 0 ? (
+            <div className="bg-emerald-500/15 border border-emerald-500/30 rounded-xl px-3 py-2 text-[11px] font-bold text-emerald-300 flex items-center gap-1.5">
+              <MapPin className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Zone: {user.assigned_zones.join(', ')}</span>
+            </div>
+          ) : null}
         </div>
 
         {/* Domain-Grouped Navigation */}
