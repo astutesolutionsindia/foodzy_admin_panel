@@ -258,7 +258,7 @@ export default function PartnerLedgerDetail() {
     </div>
     <div class="meta-right">
       <div><strong>Generated:</strong> ${esc(generatedAt)}</div>
-      <div><strong>Support:</strong> +919419417800</div>
+      <div><strong>Support:</strong> 080-402-69525</div>
     </div>
   </div>
 
