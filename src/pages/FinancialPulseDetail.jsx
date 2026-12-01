@@ -12,7 +12,8 @@ const PULSE_TABS = [
   { key: 'gmv', label: 'Gross Merchandise', path: '/finance/gmv', icon: DollarSign },
   { key: 'pending-payouts', label: 'Pending Payout', path: '/finance/pending-payouts', icon: Wallet },
   { key: 'platform-fees', label: 'Platform Fee', path: '/finance/platform-fees', icon: Layers },
-  { key: 'gst-collected', label: 'GST Collected', path: '/finance/gst-collected', icon: Receipt }
+  { key: 'gst-collected', label: 'GST Collected', path: '/finance/gst-collected', icon: Receipt },
+  { key: 'onboarding-fees', label: 'Rider Kit Fees', path: '/finance/onboarding-fees', icon: Bike }
 ];
 
 function formatMonthLabel(ym) {
@@ -52,6 +53,14 @@ export default function FinancialPulseDetail({ metric = 'gmv' }) {
   // Pending Payouts specific state
   const [partnerBalances, setPartnerBalances] = useState({ riders: [], restaurants: [], all: [] });
   const [roleFilter, setRoleFilter] = useState('ALL');
+  const [onboardingData, setOnboardingData] = useState({
+    defaultKitFee: 500,
+    totalCollected: 0,
+    paidCount: 0,
+    unpaidCount: 0,
+    riders: []
+  });
+  const [feeStatusFilter, setFeeStatusFilter] = useState('ALL');
   const [settleTarget, setSettleTarget] = useState(null);
   const [settleForm, setSettleForm] = useState({ amount: '', periodLabel: '', note: '' });
   const [settling, setSettling] = useState(false);
@@ -63,6 +72,11 @@ export default function FinancialPulseDetail({ metric = 'gmv' }) {
       if (metric === 'pending-payouts') {
         const res = await api.get('/admin/finance/partner-balances');
         setPartnerBalances(res.data || { riders: [], restaurants: [], all: [] });
+      } else if (metric === 'onboarding-fees') {
+        const res = await api.get('/admin/finance/onboarding-fees');
+        setOnboardingData(
+          res.data || { defaultKitFee: 500, totalCollected: 0, paidCount: 0, unpaidCount: 0, riders: [] }
+        );
       } else {
         const params = selectedMonth ? { month: selectedMonth } : {};
         const res = await api.get('/admin/finance/pulse-breakdown', { params });
@@ -153,6 +167,21 @@ export default function FinancialPulseDetail({ metric = 'gmv' }) {
     });
   }, [partnerBalances, roleFilter, searchQuery]);
 
+  const filteredOnboardingRiders = useMemo(() => {
+    const list = Array.isArray(onboardingData?.riders) ? onboardingData.riders : [];
+    const q = searchQuery.trim().toLowerCase();
+    return list.filter((r) => {
+      if (feeStatusFilter === 'PAID' && !r.fee_paid) return false;
+      if (feeStatusFilter === 'UNPAID' && r.fee_paid) return false;
+      if (!q) return true;
+      return (
+        String(r.full_name || '').toLowerCase().includes(q) ||
+        String(r.phone_number || '').toLowerCase().includes(q) ||
+        String(r.razorpay_payment_id || '').toLowerCase().includes(q)
+      );
+    });
+  }, [onboardingData, feeStatusFilter, searchQuery]);
+
   const payoutTotals = useMemo(() => {
     const rests = partnerBalances.restaurants || [];
     const riders = partnerBalances.riders || [];
@@ -218,6 +247,21 @@ export default function FinancialPulseDetail({ metric = 'gmv' }) {
           fmtMoney(o.rest_tds)
         ])
       );
+    } else if (metric === 'onboarding-fees') {
+      downloadCsv(
+        'foodzy-rider-equipment-fees.csv',
+        ['Rider ID', 'Rider Name', 'Phone', 'KYC Status', 'Fee Status', 'Amount Paid', 'Razorpay Payment ID', 'Paid At'],
+        filteredOnboardingRiders.map((r) => [
+          r.rider_id,
+          r.full_name || '',
+          r.phone_number || '',
+          r.approval_status || '',
+          r.fee_paid ? 'PAID' : 'DUE',
+          fmtMoney(r.amount_paid),
+          r.razorpay_payment_id || '',
+          r.fee_paid_at ? new Date(r.fee_paid_at).toLocaleString('en-IN') : ''
+        ])
+      );
     } else {
       downloadCsv(
         'foodzy-pending-payouts.csv',
@@ -268,6 +312,11 @@ export default function FinancialPulseDetail({ metric = 'gmv' }) {
       title: 'GST & Tax Collected Ledger',
       subtitle: 'CA-ready breakdown of Food GST, Delivery GST, Platform Fee GST, and Restaurant TDS',
       accent: 'text-purple-700'
+    },
+    'onboarding-fees': {
+      title: 'Rider Equipment & Kit Fees',
+      subtitle: 'Complete ledger of onboarding & uniform/bag equipment fee collections from riders',
+      accent: 'text-amber-700'
     }
   }[metric] || { title: 'Financial Pulse', subtitle: '', accent: 'text-emerald-700' };
 
@@ -291,7 +340,7 @@ export default function FinancialPulseDetail({ metric = 'gmv' }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {metric !== 'pending-payouts' && (
+          {metric !== 'pending-payouts' && metric !== 'onboarding-fees' && (
             <div className="flex items-center gap-1.5 bg-white border border-gray-200 rounded-xl px-3 py-2">
               <Calendar className="w-4 h-4 text-gray-400" />
               <select
@@ -465,8 +514,33 @@ export default function FinancialPulseDetail({ metric = 'gmv' }) {
         </div>
       )}
 
+      {metric === 'onboarding-fees' && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="bg-white p-5 rounded-2xl border border-amber-100 shadow-sm">
+            <p className="text-xs font-bold text-amber-600 uppercase">Total Kit Fees Collected</p>
+            <p className="text-2xl font-black text-amber-700 mt-1">&#8377;{fmtMoney(onboardingData.totalCollected)}</p>
+            <p className="text-xs text-gray-500 mt-1">Non-order equipment revenue</p>
+          </div>
+          <div className="bg-white p-5 rounded-2xl border border-gray-100 shadow-sm">
+            <p className="text-xs font-bold text-gray-400 uppercase">Riders Paid</p>
+            <p className="text-2xl font-black text-emerald-700 mt-1">{onboardingData.paidCount || 0}</p>
+            <p className="text-xs text-gray-500 mt-1">Onboarding fee verified</p>
+          </div>
+          <div className="bg-white p-5 rounded-2xl border border-gray-100 shadow-sm">
+            <p className="text-xs font-bold text-gray-400 uppercase">Riders Pending Fee</p>
+            <p className="text-2xl font-black text-red-600 mt-1">{onboardingData.unpaidCount || 0}</p>
+            <p className="text-xs text-gray-500 mt-1">Awaiting kit submission</p>
+          </div>
+          <div className="bg-white p-5 rounded-2xl border border-gray-100 shadow-sm">
+            <p className="text-xs font-bold text-gray-400 uppercase">Configured Kit Fee</p>
+            <p className="text-2xl font-black text-gray-900 mt-1">&#8377;{fmtMoney(onboardingData.defaultKitFee)}</p>
+            <p className="text-xs text-gray-500 mt-1">Editable in Finance Console</p>
+          </div>
+        </div>
+      )}
+
       {/* RESTAURANT SUMMARY STRIP FOR GMV / PLATFORM FEES / GST */}
-      {metric !== 'pending-payouts' && restSummary.length > 0 && (
+      {metric !== 'pending-payouts' && metric !== 'onboarding-fees' && restSummary.length > 0 && (
         <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
           <div className="p-4 border-b border-gray-100 bg-gray-50/70">
             <h3 className="font-bold text-sm text-gray-900 flex items-center gap-2">
@@ -512,6 +586,8 @@ export default function FinancialPulseDetail({ metric = 'gmv' }) {
             <h3 className="font-bold text-sm text-gray-900">
               {metric === 'pending-payouts'
                 ? `Partner Payable Ledger (${filteredPartners.length})`
+                : metric === 'onboarding-fees'
+                ? `Rider Equipment Fee Ledger (${filteredOnboardingRiders.length} Riders)`
                 : `Order-Level Ledger (${filteredOrders.length} Completed Orders)`}
             </h3>
             {metric === 'pending-payouts' && (
@@ -531,6 +607,23 @@ export default function FinancialPulseDetail({ metric = 'gmv' }) {
                 ))}
               </div>
             )}
+            {metric === 'onboarding-fees' && (
+              <div className="flex gap-1 ml-2">
+                {['ALL', 'PAID', 'UNPAID'].map((st) => (
+                  <button
+                    key={st}
+                    onClick={() => setFeeStatusFilter(st)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                      feeStatusFilter === st
+                        ? 'bg-amber-600 text-white'
+                        : 'bg-white border border-gray-200 text-gray-600 hover:bg-gray-50'
+                    }`}
+                  >
+                    {st === 'ALL' ? 'All Riders' : st === 'PAID' ? 'Paid' : 'Pending'}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="relative w-full sm:w-72">
@@ -542,6 +635,8 @@ export default function FinancialPulseDetail({ metric = 'gmv' }) {
               placeholder={
                 metric === 'pending-payouts'
                   ? 'Search partner name or phone...'
+                  : metric === 'onboarding-fees'
+                  ? 'Search rider name, phone or payment ID...'
                   : 'Search order #, restaurant, customer...'
               }
               className="w-full pl-9 pr-3 py-2 text-xs bg-white border border-gray-200 rounded-xl outline-none focus:border-brand"
@@ -550,7 +645,70 @@ export default function FinancialPulseDetail({ metric = 'gmv' }) {
         </div>
 
         <div className="overflow-x-auto">
-          {metric === 'pending-payouts' ? (
+          {metric === 'onboarding-fees' ? (
+            <table className="w-full text-left text-xs whitespace-nowrap">
+              <thead className="bg-gray-50 text-gray-500 uppercase border-b border-gray-100">
+                <tr>
+                  <th className="p-4">Rider</th>
+                  <th className="p-4">KYC Status</th>
+                  <th className="p-4">Kit Fee Status</th>
+                  <th className="p-4">Amount Collected</th>
+                  <th className="p-4">Payment Reference</th>
+                  <th className="p-4">Paid On</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {filteredOnboardingRiders.map((r) => (
+                  <tr key={r.rider_id} className="hover:bg-gray-50/60">
+                    <td className="p-4">
+                      <div className="font-bold text-gray-900">{r.full_name || `Rider #${r.rider_id}`}</div>
+                      <div className="text-[11px] text-gray-500">{r.phone_number || 'No phone'}</div>
+                    </td>
+                    <td className="p-4">
+                      <span className="px-2 py-0.5 rounded bg-gray-100 text-gray-700 font-bold text-[10px]">
+                        {r.approval_status}
+                      </span>
+                    </td>
+                    <td className="p-4">
+                      <span
+                        className={`px-2.5 py-1 rounded-full font-bold text-[10px] ${
+                          r.fee_paid ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {r.fee_paid ? 'ONBOARDING PAID' : 'FEE DUE'}
+                      </span>
+                    </td>
+                    <td className="p-4 font-black text-sm text-amber-700">
+                      &#8377;{fmtMoney(r.amount_paid)}
+                    </td>
+                    <td className="p-4 font-mono text-[11px] text-gray-600">
+                      {r.razorpay_payment_id || (r.fee_paid ? 'Recorded / Manual' : '-')}
+                    </td>
+                    <td className="p-4 text-gray-500">
+                      {r.fee_paid_at
+                        ? new Date(r.fee_paid_at).toLocaleString('en-IN', {
+                            day: '2-digit',
+                            month: 'short',
+                            year: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit'
+                          })
+                        : r.fee_paid
+                        ? 'Prior to timestamp log'
+                        : '-'}
+                    </td>
+                  </tr>
+                ))}
+                {!loading && filteredOnboardingRiders.length === 0 && (
+                  <tr>
+                    <td colSpan="6" className="p-10 text-center text-gray-400">
+                      No rider equipment fee records match your filter.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          ) : metric === 'pending-payouts' ? (
             <table className="w-full text-left text-xs whitespace-nowrap">
               <thead className="bg-gray-50 text-gray-500 uppercase border-b border-gray-100">
                 <tr>

@@ -218,7 +218,7 @@ export default function CommandCenter() {
               View Older Months in Financial Archive →
             </button>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-6">
             <MetricCard
               title="Gross Merchandise"
               value={`₹${fmtMoney(fin.grossMerchandiseValue)}`}
@@ -250,6 +250,14 @@ export default function CommandCenter() {
               icon={DollarSign}
               colorClass="bg-purple-50 text-purple-600"
               onClick={() => navigate('/finance/gst-collected')}
+            />
+            <MetricCard
+              title="Rider Kit Fees"
+              value={`\u20B9${fmtMoney(fin.riderOnboardingFeesTotal || 0)}`}
+              subtitle={`${fin.riderOnboardingPaidCount || 0} rider(s) paid onboarding kit`}
+              icon={Bike}
+              colorClass="bg-amber-50 text-amber-600"
+              onClick={() => navigate('/finance/onboarding-fees')}
             />
           </div>
         </>

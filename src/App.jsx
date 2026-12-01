@@ -57,6 +57,7 @@ function AppRoutes() {
       <Route path="/finance/pending-payouts" element={<ProtectedRoute><FinancialPulseDetail metric="pending-payouts" /></ProtectedRoute>} />
       <Route path="/finance/platform-fees" element={<ProtectedRoute><FinancialPulseDetail metric="platform-fees" /></ProtectedRoute>} />
       <Route path="/finance/gst-collected" element={<ProtectedRoute><FinancialPulseDetail metric="gst-collected" /></ProtectedRoute>} />
+      <Route path="/finance/onboarding-fees" element={<ProtectedRoute><FinancialPulseDetail metric="onboarding-fees" /></ProtectedRoute>} />
       <Route path="/finance" element={<ProtectedRoute><Finance /></ProtectedRoute>} />
       <Route path="/finance-archive" element={<ProtectedRoute><FinancialArchive /></ProtectedRoute>} />
       <Route path="/packaging" element={<ProtectedRoute><PackagingStore /></ProtectedRoute>} />
