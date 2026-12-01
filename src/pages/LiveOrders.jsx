@@ -69,6 +69,10 @@ export default function LiveOrders() {
   const [selectedOrder, setSelectedOrder] = useState(null);
   const [overrideForm, setOverrideForm] = useState({ status: '', riderId: '', note: '' });
 
+  useEffect(() => {
+    setActiveTab(location.search.includes('stuck') ? 'STUCK' : 'ACTIVE');
+  }, [location.search]);
+
   const fetchOrders = useCallback(async () => {
     try {
       setIsSyncing(true);
