@@ -1,19 +1,35 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Image, LayoutGrid, Plus, Trash2, Edit, XCircle,
-  Upload, MapPin, Undo2, RotateCcw, Save, Navigation, CheckCircle2, Check
+  Upload, MapPin, Undo2, RotateCcw, Save, Navigation, CheckCircle2, Check, ThumbsUp, Crosshair
 } from 'lucide-react';
 import api from '../config/api';
 
-const normalizeZones = (rawPoly) => {
-  if (!Array.isArray(rawPoly) || rawPoly.length === 0) return [];
-  if (Array.isArray(rawPoly[0]) && Array.isArray(rawPoly[0][0])) {
-    return rawPoly;
+const normalizeNamedZones = (rawNamed, rawLegacyPoly = []) => {
+  if (Array.isArray(rawNamed) && rawNamed.length > 0 && typeof rawNamed[0] === 'object' && !Array.isArray(rawNamed[0])) {
+    return rawNamed
+      .filter((z) => z && Array.isArray(z.polygon) && z.polygon.length >= 3)
+      .map((z, i) => ({
+        id: String(z.id || `zone_${i + 1}`),
+        name: String(z.name || `Zone ${i + 1}`).trim() || `Zone ${i + 1}`,
+        active: z.active !== false,
+        polygon: z.polygon
+      }));
   }
-  if (rawPoly.length >= 3) {
-    return [rawPoly];
-  }
-  return [];
+  const legacy = Array.isArray(rawLegacyPoly) ? rawLegacyPoly : [];
+  if (legacy.length === 0) return [];
+  const polys =
+    Array.isArray(legacy[0]) && Array.isArray(legacy[0][0])
+      ? legacy
+      : legacy.length >= 3
+      ? [legacy]
+      : [];
+  return polys.map((poly, i) => ({
+    id: `zone_${i + 1}`,
+    name: `Zone ${i + 1}`,
+    active: true,
+    polygon: poly
+  }));
 };
 
 export default function CMS() {
@@ -49,12 +65,15 @@ export default function CMS() {
   const [savedZones, setSavedZones] = useState(() => {
     try {
       const cached = JSON.parse(localStorage.getItem('adminCmsCache') || '{}');
-      return normalizeZones(cached.service_polygon);
+      return normalizeNamedZones(cached.service_zones, cached.service_polygon);
     } catch {
       return [];
     }
   });
   const [draftZone, setDraftZone] = useState([]);
+  const [newZoneName, setNewZoneName] = useState('');
+  const [pendingMapCenter, setPendingMapCenter] = useState(null);
+  const [zoneVotes, setZoneVotes] = useState({ totalVotes: 0, leaderboard: [], recentVotes: [] });
   const [enforceGeofence, setEnforceGeofence] = useState(() => {
     try {
       const cached = JSON.parse(localStorage.getItem('adminCmsCache') || '{}');
@@ -84,19 +103,24 @@ export default function CMS() {
   const fetchData = useCallback(async () => {
     try {
       setIsSyncing(true);
-      const [bannersRes, categoriesRes, restaurantsRes, geofenceRes] = await Promise.all([
+      const [bannersRes, categoriesRes, restaurantsRes, geofenceRes, votesRes] = await Promise.all([
         api.get('/admin/banners'),
         api.get('/admin/categories'),
         api.get('/admin/restaurants').catch(() => ({ data: [] })),
         api.get('/admin/geofence').catch(() => ({
-          data: { service_polygon: [], enforce_geofence: false }
+          data: { service_polygon: [], service_zones: [], enforce_geofence: false }
+        })),
+        api.get('/admin/zones/votes').catch(() => ({
+          data: { totalVotes: 0, leaderboard: [], recentVotes: [] }
         }))
       ]);
 
       const nextBanners = bannersRes.data || [];
       const nextCategories = categoriesRes.data || [];
       const rawPoly = geofenceRes.data?.service_polygon || [];
-      const nextZones = normalizeZones(rawPoly);
+      const rawNamed = geofenceRes.data?.service_zones || [];
+      const nextZones = normalizeNamedZones(rawNamed, rawPoly);
+      setZoneVotes(votesRes.data || { totalVotes: 0, leaderboard: [], recentVotes: [] });
       const nextEnforce = Boolean(geofenceRes.data?.enforce_geofence);
 
       setBanners(nextBanners);
@@ -110,7 +134,8 @@ export default function CMS() {
         JSON.stringify({
           banners: nextBanners,
           categories: nextCategories,
-          service_polygon: nextZones,
+          service_zones: nextZones,
+          service_polygon: nextZones.filter((z) => z.active !== false).map((z) => z.polygon),
           enforce_geofence: nextEnforce
         })
       );
@@ -167,7 +192,9 @@ export default function CMS() {
 
   const checkPointInsideAll = (lat, lng, allZones) => {
     for (const zone of allZones) {
-      if (checkPointInsideSingle(lat, lng, zone)) return true;
+      if (zone.active === false) continue;
+      const poly = Array.isArray(zone) ? zone : zone.polygon;
+      if (checkPointInsideSingle(lat, lng, poly)) return zone.name || true;
     }
     return false;
   };
@@ -181,8 +208,10 @@ export default function CMS() {
 
       if (!mapInstanceRef.current) {
         let defaultCenter = [32.7266, 74.8570];
-        if (savedZones.length > 0 && savedZones[0].length > 0) {
-          defaultCenter = [Number(savedZones[0][0][0]), Number(savedZones[0][0][1])];
+        if (pendingMapCenter && pendingMapCenter.length === 2) {
+          defaultCenter = pendingMapCenter;
+        } else if (savedZones.length > 0 && savedZones[0]?.polygon?.length > 0) {
+          defaultCenter = [Number(savedZones[0].polygon[0][0]), Number(savedZones[0].polygon[0][1])];
         }
 
         const map = L.map(mapContainerRef.current).setView(defaultCenter, 13);
@@ -205,6 +234,10 @@ export default function CMS() {
         mapInstanceRef.current = map;
       }
 
+      if (pendingMapCenter && mapInstanceRef.current) {
+        mapInstanceRef.current.setView(pendingMapCenter, 14);
+        setPendingMapCenter(null);
+      }
       setTimeout(() => {
         mapInstanceRef.current?.invalidateSize();
       }, 150);
@@ -213,15 +246,23 @@ export default function CMS() {
     return () => {
       isMounted = false;
     };
-  }, [activeTab, savedZones]);
+  }, [activeTab, savedZones, pendingMapCenter]);
 
   useEffect(() => {
     if (testPin?.needsCheck) {
       const allActivePolygons = [...savedZones];
-      if (draftZone.length >= 3) allActivePolygons.push(draftZone);
+      if (draftZone.length >= 3) {
+        allActivePolygons.push({ name: newZoneName.trim() || 'Draft Zone', active: true, polygon: draftZone });
+      }
 
-      const isInside = checkPointInsideAll(testPin.lat, testPin.lng, allActivePolygons);
-      setTestPin({ lat: testPin.lat, lng: testPin.lng, inside: isInside, needsCheck: false });
+      const matched = checkPointInsideAll(testPin.lat, testPin.lng, allActivePolygons);
+      setTestPin({
+        lat: testPin.lat,
+        lng: testPin.lng,
+        inside: Boolean(matched),
+        zoneName: typeof matched === 'string' ? matched : '',
+        needsCheck: false
+      });
     }
   }, [testPin, savedZones, draftZone]);
 
@@ -253,13 +294,18 @@ export default function CMS() {
     }
 
     savedZones.forEach((zone) => {
-      if (zone.length >= 3) {
-        const poly = L.polygon(zone, {
-          color: '#3b82f6',
-          fillColor: '#60a5fa',
-          fillOpacity: 0.25,
-          weight: 2
-        }).addTo(map);
+      const pts = zone?.polygon || [];
+      if (pts.length >= 3) {
+        const isActive = zone.active !== false;
+        const poly = L.polygon(pts, {
+          color: isActive ? '#059669' : '#9ca3af',
+          fillColor: isActive ? '#10b981' : '#d1d5db',
+          fillOpacity: isActive ? 0.24 : 0.14,
+          dashArray: isActive ? null : '6 6',
+          weight: 2.5
+        })
+          .bindTooltip(`<strong>${zone.name}</strong> (${isActive ? 'Active' : 'Paused'})`, { sticky: true })
+          .addTo(map);
         polygonLayersRef.current.push(poly);
       }
     });
@@ -308,7 +354,7 @@ export default function CMS() {
       const pinColor = testPin.inside ? '#16a34a' : '#dc2626';
       const testIcon = L.divIcon({
         className: 'test-pin-icon',
-        html: `<div style="background:${pinColor};color:white;padding:4px 8px;border-radius:999px;font-size:11px;font-weight:bold;white-space:nowrap;border:2px solid white;box-shadow:0 2px 6px rgba(0,0,0,0.35);">${testPin.inside ? '✓ Deliverable' : '✕ Out of Zone'}</div>`,
+        html: `<div style="background:${pinColor};color:white;padding:4px 8px;border-radius:999px;font-size:11px;font-weight:bold;white-space:nowrap;border:2px solid white;box-shadow:0 2px 6px rgba(0,0,0,0.35);">${testPin.inside ? ('Deliverable' + (testPin.zoneName ? ' (' + testPin.zoneName + ')' : '')) : 'Out of Zone'}</div>`,
         iconSize: [100, 26],
         iconAnchor: [50, 13]
       });
@@ -316,13 +362,57 @@ export default function CMS() {
     }
   }, [draftZone, savedZones, testPin, activeTab]);
 
+  const makeZoneObject = (poly, explicitName, indexSeed) => {
+    const cleanName = String(explicitName || '').trim() || `Zone ${indexSeed}`;
+    const slug = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'zone';
+    return {
+      id: `${slug}_${Date.now().toString().slice(-4)}`,
+      name: cleanName,
+      active: true,
+      polygon: poly
+    };
+  };
+
   const handleFinishZone = () => {
     if (draftZone.length < 3) {
       alert('A zone needs at least 3 points to form a closed shape.');
       return;
     }
-    setSavedZones((prev) => [...prev, draftZone]);
+    const nextObj = makeZoneObject(draftZone, newZoneName, savedZones.length + 1);
+    setSavedZones((prev) => [...prev, nextObj]);
     setDraftZone([]);
+    setNewZoneName('');
+  };
+
+  const handleRenameZone = (zoneId, nextName) => {
+    setSavedZones((prev) => prev.map((z) => (z.id === zoneId ? { ...z, name: nextName } : z)));
+  };
+
+  const handleToggleZoneActive = (zoneId) => {
+    setSavedZones((prev) =>
+      prev.map((z) => (z.id === zoneId ? { ...z, active: z.active === false ? true : false } : z))
+    );
+  };
+
+  const handleDeleteSingleZone = (zoneId, zoneName) => {
+    if (!window.confirm(`Delete service zone "${zoneName}"?`)) return;
+    setSavedZones((prev) => prev.filter((z) => z.id !== zoneId));
+  };
+
+  const handleZoomToZone = (zone) => {
+    if (mapInstanceRef.current && window.L && Array.isArray(zone?.polygon) && zone.polygon.length >= 3) {
+      mapInstanceRef.current.fitBounds(window.L.latLngBounds(zone.polygon), { padding: [36, 36] });
+    }
+  };
+
+  const handleJumpFromVoteToMap = (voteRow) => {
+    const lat = Number(voteRow?.avg_lat);
+    const lng = Number(voteRow?.avg_lng);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      setPendingMapCenter([lat, lng]);
+    }
+    setNewZoneName(voteRow?.locality || '');
+    setActiveTab('BOUNDARY');
   };
 
   const handleLocateMe = () => {
@@ -344,28 +434,31 @@ export default function CMS() {
   const handleSaveGeofence = async () => {
     const allFinalZones = [...savedZones];
     if (draftZone.length >= 3) {
-      allFinalZones.push(draftZone);
+      allFinalZones.push(makeZoneObject(draftZone, newZoneName, savedZones.length + 1));
     }
 
-    if (enforceGeofence && allFinalZones.length === 0) {
-      alert('Please draw at least one completely closed polygon before enabling enforcement.');
+    const activePolygons = allFinalZones.filter((z) => z.active !== false).map((z) => z.polygon);
+    if (enforceGeofence && activePolygons.length === 0) {
+      alert('Please draw at least one active named polygon before enabling enforcement.');
       return;
     }
 
     setSavingGeofence(true);
     try {
       await api.put('/admin/geofence', {
-        service_polygon: allFinalZones,
+        service_zones: allFinalZones,
+        service_polygon: activePolygons,
         enforce_geofence: enforceGeofence
       });
       if (draftZone.length >= 3) {
         setSavedZones(allFinalZones);
         setDraftZone([]);
+        setNewZoneName('');
       }
       fetchData();
-      alert('Multi-polygon service boundaries saved and updated live across all apps!');
+      alert('Unlimited named service zones saved and synced live across all apps!');
     } catch (err) {
-      alert(err.response?.data?.error || 'Failed to save service boundary.');
+      alert(err.response?.data?.error || 'Failed to save service zones.');
     } finally {
       setSavingGeofence(false);
     }
@@ -507,7 +600,7 @@ export default function CMS() {
             Control customer app banners, categories, and your exact multi-zone delivery boundaries.
           </p>
         </div>
-        {activeTab !== 'BOUNDARY' && (
+        {!['BOUNDARY', 'VOTES'].includes(activeTab) && (
           <button
             onClick={() => openModal(activeTab === 'BANNERS' ? 'BANNER' : 'CATEGORY')}
             className="flex items-center px-4 py-2 bg-brand text-white rounded-lg hover:bg-brand/90 transition-colors cursor-pointer"
@@ -552,6 +645,16 @@ export default function CMS() {
               ACTIVE
             </span>
           )}
+        </button>
+        <button
+          onClick={() => setActiveTab('VOTES')}
+          className={`flex items-center pb-3 px-4 font-medium text-sm transition-colors cursor-pointer ${
+            activeTab === 'VOTES'
+              ? 'border-b-2 border-brand text-brand'
+              : 'text-gray-500 hover:text-gray-700'
+          }`}
+        >
+          <ThumbsUp className="w-4 h-4 mr-2" /> Expansion Demand Votes ({zoneVotes.totalVotes || 0})
         </button>
       </div>
 
@@ -703,14 +806,22 @@ export default function CMS() {
               <div>
                 <h3 className="font-bold text-gray-800 text-base flex items-center gap-2">
                   <MapPin className="w-5 h-5 text-brand" />
-                  Delivery Zones ({savedZones.length + (draftZone.length >= 3 ? 1 : 0)} Active)
+                  Unlimited Named Service Zones ({savedZones.filter((z) => z.active !== false).length} Active / {savedZones.length} Total)
                 </h3>
                 <p className="text-xs text-gray-500 mt-1">
-                  Draw independent polygons around specific towns or sectors. Finish one zone, then click the map to start another.
+                  Enter a town or city name (e.g. Kishtwar, Jammu, Doda), click points on the map to draw its boundary, finish it, then save.
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <input
+                  type="text"
+                  value={newZoneName}
+                  onChange={(e) => setNewZoneName(e.target.value)}
+                  placeholder="Zone name (e.g. Kishtwar)"
+                  className="px-3 py-2 bg-white border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 outline-none focus:border-brand w-44"
+                />
+
                 <label className="flex items-center space-x-2 cursor-pointer bg-white px-3 py-2 rounded-lg border border-gray-200 shadow-2xs">
                   <input
                     type="checkbox"
@@ -718,7 +829,7 @@ export default function CMS() {
                     onChange={(e) => setEnforceGeofence(e.target.checked)}
                     className="w-4 h-4 text-brand rounded focus:ring-brand"
                   />
-                  <span className="text-xs font-semibold text-gray-700">Enforce Boundary</span>
+                  <span className="text-xs font-semibold text-gray-700">Enforce Zones</span>
                 </label>
 
                 <button
@@ -761,24 +872,9 @@ export default function CMS() {
                     onClick={handleFinishZone}
                     className="flex items-center px-3 py-2 bg-green-50 hover:bg-green-100 text-green-700 border border-green-200 rounded-lg text-xs font-bold cursor-pointer"
                   >
-                    <Check className="w-4 h-4 mr-1.5" /> Finish Current Zone
+                    <Check className="w-4 h-4 mr-1.5" /> Add "{newZoneName.trim() || `Zone ${savedZones.length + 1}`}"
                   </button>
                 )}
-
-                <button
-                  type="button"
-                  disabled={savedZones.length === 0 && draftZone.length === 0}
-                  onClick={() => {
-                    if (window.confirm('Wipe ALL polygons from the map?')) {
-                      setSavedZones([]);
-                      setDraftZone([]);
-                      setTestPin(null);
-                    }
-                  }}
-                  className="flex items-center px-3 py-2 bg-red-50 hover:bg-red-100 disabled:opacity-40 text-red-600 border border-red-200 rounded-lg text-xs font-semibold cursor-pointer"
-                >
-                  <RotateCcw className="w-4 h-4 mr-1.5" /> Clear Map
-                </button>
 
                 <button
                   type="button"
@@ -793,7 +889,74 @@ export default function CMS() {
             </div>
 
             <div className="relative rounded-xl overflow-hidden border-2 border-gray-200 shadow-inner">
-              <div ref={mapContainerRef} className="w-full h-[520px] z-0" />
+              <div ref={mapContainerRef} className="w-full h-[480px] z-0" />
+            </div>
+
+            {/* Named Zones Management Table */}
+            <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
+              <div className="px-4 py-3 bg-gray-50 border-b border-gray-200 flex items-center justify-between">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-gray-700">
+                  Configured Service Zones ({savedZones.length})
+                </h4>
+                <span className="text-[11px] text-gray-500">
+                  Customers, riders &amp; zone staff are isolated per zone automatically
+                </span>
+              </div>
+              {savedZones.length === 0 ? (
+                <div className="p-6 text-center text-xs text-gray-400">
+                  No named service zones defined yet. Enter a name above, click at least 3 points on the map, and click Save All Zones.
+                </div>
+              ) : (
+                <div className="divide-y divide-gray-100">
+                  {savedZones.map((zone, idx) => (
+                    <div key={zone.id || idx} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-[220px]">
+                        <span className="w-6 h-6 rounded-full bg-emerald-100 text-emerald-800 text-xs font-black flex items-center justify-center">
+                          {idx + 1}
+                        </span>
+                        <input
+                          type="text"
+                          value={zone.name}
+                          onChange={(e) => handleRenameZone(zone.id, e.target.value)}
+                          className="px-2.5 py-1.5 border border-gray-200 rounded-lg text-sm font-bold text-gray-800 outline-none focus:border-brand"
+                        />
+                        <span className="text-[11px] text-gray-400">
+                          {zone.polygon?.length || 0} vertices
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleZoomToZone(zone)}
+                          className="px-2.5 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Crosshair className="w-3.5 h-3.5" /> Zoom
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleZoneActive(zone.id)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                            zone.active !== false
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-gray-200 text-gray-600'
+                          }`}
+                        >
+                          {zone.active !== false ? 'Active' : 'Paused'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSingleZone(zone.id, zone.name)}
+                          className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg cursor-pointer"
+                          title="Delete Zone"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="flex flex-col sm:flex-row sm:items-center justify-between text-xs text-gray-500 bg-gray-50 px-4 py-3 rounded-lg border border-gray-100 gap-2">
@@ -801,19 +964,98 @@ export default function CMS() {
                 <span className="font-semibold text-gray-700">Status: </span>
                 {enforceGeofence ? (
                   <span className="text-green-600 font-semibold">
-                    Geofence ACTIVE — Orders blocked if placed outside the{' '}
-                    {savedZones.length + (draftZone.length >= 3 ? 1 : 0)} defined zones.
+                    Zone Enforcement ACTIVE &mdash; Out-of-zone customers see the Vote for Service screen.
                   </span>
                 ) : (
-                  <span className="text-gray-600">Geofence is currently turned off.</span>
+                  <span className="text-gray-600">Zone enforcement is currently turned off.</span>
                 )}
               </div>
               {testPin && !testPin.needsCheck && (
                 <div className={`font-semibold ${testPin.inside ? 'text-green-600' : 'text-red-600'}`}>
                   Test Pin ({testPin.lat}, {testPin.lng}):{' '}
-                  {testPin.inside ? 'INSIDE SERVICE AREA ✓' : 'OUTSIDE SERVICE AREA ✕'}
+                  {testPin.inside
+                    ? `INSIDE ${testPin.zoneName || 'SERVICE AREA'}`
+                    : 'OUTSIDE SERVICE AREA (Will show Vote screen)'}
                 </div>
               )}
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'VOTES' && (
+          <div className="p-6 space-y-5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4">
+                <p className="text-xs font-bold text-emerald-700 uppercase">Total Expansion Votes</p>
+                <p className="text-2xl font-black text-emerald-900 mt-1">{zoneVotes.totalVotes || 0}</p>
+              </div>
+              <div className="bg-blue-50 border border-blue-200 rounded-xl p-4">
+                <p className="text-xs font-bold text-blue-700 uppercase">Requested Localities</p>
+                <p className="text-2xl font-black text-blue-900 mt-1">{(zoneVotes.leaderboard || []).length}</p>
+              </div>
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-4">
+                <p className="text-xs font-bold text-amber-700 uppercase">Top Demand Area</p>
+                <p className="text-lg font-black text-amber-900 mt-1 truncate">
+                  {zoneVotes.leaderboard?.[0]?.locality || 'No votes yet'}
+                </p>
+              </div>
+            </div>
+
+            <div className="border border-gray-200 rounded-xl overflow-hidden">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-gray-50 text-xs uppercase text-gray-500 border-b border-gray-200">
+                  <tr>
+                    <th className="p-4">Rank</th>
+                    <th className="p-4">Requested Locality / Town</th>
+                    <th className="p-4">Votes</th>
+                    <th className="p-4">GPS Center</th>
+                    <th className="p-4">Last Voted</th>
+                    <th className="p-4 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {(zoneVotes.leaderboard || []).map((row, i) => (
+                    <tr key={`${row.locality}-${i}`} className="hover:bg-gray-50/70">
+                      <td className="p-4 font-black text-gray-700">#{i + 1}</td>
+                      <td className="p-4">
+                        <div className="font-bold text-gray-900">{row.locality}</div>
+                        {(row.city || row.pincode) && (
+                          <div className="text-xs text-gray-500">
+                            {[row.city, row.pincode].filter(Boolean).join(' - ')}
+                          </div>
+                        )}
+                      </td>
+                      <td className="p-4">
+                        <span className="px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 font-black text-xs">
+                          {row.vote_count} {Number(row.vote_count) === 1 ? 'vote' : 'votes'}
+                        </span>
+                      </td>
+                      <td className="p-4 font-mono text-xs text-gray-600">
+                        {Number(row.avg_lat || 0).toFixed(4)}, {Number(row.avg_lng || 0).toFixed(4)}
+                      </td>
+                      <td className="p-4 text-xs text-gray-500">
+                        {row.last_voted_at ? new Date(row.last_voted_at).toLocaleString('en-IN') : '-'}
+                      </td>
+                      <td className="p-4 text-right">
+                        <button
+                          type="button"
+                          onClick={() => handleJumpFromVoteToMap(row)}
+                          className="px-3 py-1.5 bg-brand text-white rounded-lg text-xs font-bold hover:opacity-95 cursor-pointer"
+                        >
+                          Draw Zone Here
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {(zoneVotes.leaderboard || []).length === 0 && (
+                    <tr>
+                      <td colSpan="6" className="p-10 text-center text-gray-400">
+                        No out-of-zone customer votes yet. When customers outside your active polygons tap "Vote for Service", their demand will rank here automatically.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
         )}
